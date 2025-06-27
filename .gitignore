@@ -15,9 +15,9 @@ missing
 *.rej
 *.swp
 src/.deps/
-src/spotify-tray
+src/socks-tray
 stamp-h1
 *.list
-spotify-tray.desktop
+socks-tray.desktop
 rpmbuild
-spotify-tray*.tar.bz2
+socks-tray*.tar.bz2
