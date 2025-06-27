@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=SOCKS Tray Icon
+Comment=Start SOCKS tray icon status indicator
+Exec=socks-tray
+Terminal=false
+X-MultipleArgs=false
+Type=Application
+Categories=Audio;Music;Player;AudioVideo;
+StartupNotify=false

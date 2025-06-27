@@ -1,0 +1,43 @@
+Name:		socks-tray
+Version:	@VERSION@
+Release:	1%{?dist}
+Summary:	SOCKS proxy tray icon indicator
+
+License:	GPLv3+
+Source0:	%{name}-%{version}.tar.bz2
+
+BuildRequires:	gtk3-devel
+Requires:		openssh-clients
+
+
+%description
+Adds a tray icon for controlling the SOCKS proxy using ssh.
+
+
+%prep
+%setup -q
+
+
+%build
+%configure
+%make_build
+
+
+%install
+%make_install
+desktop-file-install --delete-original \
+	--dir $RPM_BUILD_ROOT%{_datadir}/applications \
+	$RPM_BUILD_ROOT%{_datadir}/applications/%{name}.desktop
+
+
+%files
+%doc README.md
+%license LICENSE
+%{_bindir}/socks-tray
+%{_datadir}/applications/*%{name}.desktop
+
+
+%changelog
+* @BUILD_DATE@ Tomas Smetana <tomas@smetana.name> - @VERSION@
+- Built from the spec file template
+
