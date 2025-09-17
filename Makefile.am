@@ -1,13 +1,7 @@
 SUBDIRS = src
 
 EXTRA_DIST = socks-tray.spec.in \
-			 socks-tray.desktop.in \
-			 LICENSE \
-			 README.md
-
-desktopdir = $(datadir)/applications
-desktop_in_files = socks-tray.desktop.in
-desktop_DATA = $(desktop_in_files:.desktop.in=.desktop)
+			 LICENSE
 
 dist-hook:
 	for specfile in *.spec; do \

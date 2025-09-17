@@ -3,15 +3,103 @@
 #endif
 
 #include <gtk/gtk.h>
-#include "subprocess.h"
+#include <sys/wait.h>
+#include <libnotify/notify.h>
 #include "tray_status_icon.h"
 
-static gboolean is_running = FALSE;
+#define ARGLEN_MAX 64
 
+struct _tray_status_icon_config_s {
+	ssh_tunnel_config_t *config;
+	GtkStatusIcon *icon;
+	gboolean is_running;
+	gboolean exit_request;
+	GPid pid;
+};
+
+typedef struct _tray_status_icon_config_s tray_status_icon_config_t;
+
+/* Gets called when the ssh client exits. */
+static void on_child_exit(GPid pid, gint status, gpointer user_data)
+{
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *)user_data;
+	NotifyNotification *notification;
+
+	g_debug("Watched process %d exited", pid);
+	tray_config->is_running = FALSE;
+	gtk_status_icon_set_from_stock(tray_config->icon, GTK_STOCK_DISCONNECT);
+	g_spawn_close_pid(pid);
+	if (tray_config->exit_request) {
+		tray_config->exit_request = FALSE;
+	} else {
+		notification = notify_notification_new("SOCKS Proxy", "SOCKS Proxy has exited unexpectedly", NULL);
+		notify_notification_show(notification, NULL);
+		g_clear_object(&notification);
+	}
+}
+
+static void kill_ssh_tunnel(tray_status_icon_config_t *tray_config)
+{
+	tray_config->exit_request = TRUE;
+	kill(tray_config->pid, SIGTERM);
+}
+
+static GPid spawn_ssh_tunnel(tray_status_icon_config_t *tray_config)
+{
+	GPid ret = 0;
+
+    char *argv[] = {
+        "/usr/bin/ssh",
+        "-o",
+        "ServerAliveInterval=15",
+	    "-N",
+        tray_config->config->user && strnlen(tray_config->config->user, ARGLEN_MAX) > 0 ? "-l" : "",
+        tray_config->config->user && strnlen(tray_config->config->user, ARGLEN_MAX) > 0 ? tray_config->config->user : "",
+        "-D",
+        tray_config->config->local_port && strnlen(tray_config->config->local_port, ARGLEN_MAX) > 0 ? tray_config->config->local_port : "",
+        tray_config->config->port && strnlen(tray_config->config->port, ARGLEN_MAX) > 0 ? "-p" : "",
+        tray_config->config->port && strnlen(tray_config->config->port, ARGLEN_MAX) > 0 ? tray_config->config->port : "",
+        tray_config->config->host && strnlen(tray_config->config->host, ARGLEN_MAX) > 0 ? tray_config->config->host : "",
+		NULL
+    };
+	/* FIXME: Some env variables cause ssh-askpass not to show the dialogue, this is a *very* poor workaround */
+	char *envp[] = {
+		"SSH_ASKPASS=/usr/libexec/openssh/ssh-askpass",
+		"SSH_ASKPASS_REQUIRE=force",
+		"DISPLAY=:0",
+		NULL
+	};
+
+    GError *err = NULL;
+	g_debug("Spawning ssh client: %s", g_strjoinv(" ", argv));
+    ret = g_spawn_async_with_fds(
+		NULL, /* working directory */
+		argv, /* argv */
+		envp, /* envp */
+		G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_STDOUT_TO_DEV_NULL, /* flags */
+		NULL, /* child_setup */
+		tray_config, /* user_data */
+		&tray_config->pid, /* child pid */
+		-1, /* stdin */
+		-1, /* stdout */
+		-1, /* stderr */
+		&err); /* error */
+	if (!ret) {
+		g_critical("Error spawning ssh client: %s", err->message);
+		g_error_free(err);
+	} else {
+		g_child_watch_add(tray_config->pid, on_child_exit, tray_config);
+	}
+	
+	return ret;
+}
 
 void on_quit_activate(GtkWidget *menuitem, gpointer user_data)
 {
-
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *)user_data;
+	
+	tray_config->exit_request = TRUE;
+	kill_ssh_tunnel(tray_config);
 	gtk_main_quit();
 }
 
@@ -31,24 +119,30 @@ static void on_popup(GtkStatusIcon *icon, guint button,
 /* Left click callback: toggle the SOCKS proxy. */
 static void on_activate(GtkStatusIcon *icon, gpointer user_data)
 {
-	ssh_tunnel_config_t *config = (ssh_tunnel_config_t *) user_data;
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *)user_data;
 
-	if (is_running) {
+	if (tray_config->is_running) {
 		g_debug("disconnect");
-
-		is_running = FALSE;
+		kill_ssh_tunnel(tray_config);
+		/* The icon change is handled by the child exit callback */
 	} else {
 		g_debug("connect");
-		spawn_ssh_tunnel(config, on_child_exit);
-		is_running = TRUE;
+		if (spawn_ssh_tunnel(tray_config)) {
+			tray_config->is_running = TRUE;
+			gtk_status_icon_set_from_stock(tray_config->icon, GTK_STOCK_CONNECT);
+		}
 	}
 }
 
+
+/* Tooltip callback. */
 static gboolean on_tooltip_query(GtkStatusIcon *status_icon, gint x, gint y,
 		gboolean keyboard_mode, GtkTooltip *tooltip, gpointer user_data)
 {
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *)user_data;
 	gchar *tooltip_text;
-	tooltip_text = g_strdup_printf("<b>SOCKS Proxy is </b>\n");
+	tooltip_text = g_strdup_printf("<b>SOCKS Proxy is %s</b>",
+		tray_config->is_running ? "connected" : "disconnected");
 	gtk_tooltip_set_markup(tooltip, tooltip_text);
 	g_free(tooltip_text);
 
@@ -56,9 +150,26 @@ static gboolean on_tooltip_query(GtkStatusIcon *status_icon, gint x, gint y,
 }
 
 
+/* Connect menu item callback. */
+static void on_connect_activate(GtkWidget *menuitem, gpointer user_data)
+{
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *) user_data;
+	
+	spawn_ssh_tunnel(tray_config);
+}
+
+
+/* Disconnect menu item callback. */
+static void on_disconnect_activate(GtkWidget *menuitem, gpointer user_data)
+{
+	tray_status_icon_config_t *tray_config = (tray_status_icon_config_t *) user_data;
+	
+	kill_ssh_tunnel(tray_config);
+}
+
 
 /* Set up the right-click popup menu. */
-static GtkMenu *new_popup_menu(ssh_tunnel_config_t *config)
+static GtkMenu *new_popup_menu(tray_status_icon_config_t *tray_config)
 {
 	GtkWidget *popup_menu = gtk_menu_new();
 	GtkWidget *connect_menu_item =
@@ -76,11 +187,11 @@ static GtkMenu *new_popup_menu(ssh_tunnel_config_t *config)
 	gtk_menu_shell_append(GTK_MENU_SHELL(popup_menu), quit_menu_item);
 	
 	g_signal_connect((gpointer) connect_menu_item, "activate",
-			G_CALLBACK(on_connect_activate), config);
+			G_CALLBACK(on_connect_activate), tray_config);
 	g_signal_connect((gpointer) disconnect_menu_item, "activate",
-			G_CALLBACK(on_disconnect_activate), config);
+			G_CALLBACK(on_disconnect_activate), tray_config);
 	g_signal_connect((gpointer) quit_menu_item, "activate",
-			G_CALLBACK(on_quit_activate), NULL);
+			G_CALLBACK(on_quit_activate), tray_config);
 
 	gtk_widget_show_all(GTK_WIDGET(popup_menu));
 
@@ -90,16 +201,19 @@ static GtkMenu *new_popup_menu(ssh_tunnel_config_t *config)
 
 void new_tray_icon(ssh_tunnel_config_t *config)
 {
-	GtkStatusIcon *tray_icon = gtk_status_icon_new();
+	tray_status_icon_config_t *tray_config = g_new0(tray_status_icon_config_t, 1);
 
-	gtk_status_icon_set_from_stock(tray_icon, GTK_STOCK_DISCONNECT);
-	gtk_status_icon_set_has_tooltip(tray_icon, TRUE);
-	gtk_status_icon_set_visible(tray_icon, TRUE);
-	g_signal_connect((gpointer) tray_icon, "popup-menu",
-		G_CALLBACK(on_popup), new_popup_menu(config));
-	g_signal_connect((gpointer) tray_icon, "activate",
-		G_CALLBACK(on_activate), config);
-	g_signal_connect((gpointer) tray_icon, "query-tooltip",
-		G_CALLBACK(on_tooltip_query), NULL);
-
+	tray_config->config = config;
+	tray_config->icon = gtk_status_icon_new();
+	g_debug("Tray icon options: host: %s, port: %s, user: %s, local_port: %s",
+		config->host, config->port, config->user, config->local_port);
+	gtk_status_icon_set_from_stock(tray_config->icon, GTK_STOCK_DISCONNECT);
+	gtk_status_icon_set_has_tooltip(tray_config->icon, TRUE);
+	gtk_status_icon_set_visible(tray_config->icon, TRUE);
+	g_signal_connect((gpointer) tray_config->icon, "popup-menu",
+		G_CALLBACK(on_popup), new_popup_menu(tray_config));
+	g_signal_connect((gpointer) tray_config->icon, "activate",
+		G_CALLBACK(on_activate), tray_config);
+	g_signal_connect((gpointer) tray_config->icon, "query-tooltip",
+		G_CALLBACK(on_tooltip_query), tray_config);
 }

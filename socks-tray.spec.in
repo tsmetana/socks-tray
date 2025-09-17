@@ -8,6 +8,7 @@ Source0:	%{name}-%{version}.tar.bz2
 
 BuildRequires:	gtk3-devel
 Requires:		openssh-clients
+Recommends:		openssh-askpass
 
 
 %description
@@ -25,16 +26,11 @@ Adds a tray icon for controlling the SOCKS proxy using ssh.
 
 %install
 %make_install
-desktop-file-install --delete-original \
-	--dir $RPM_BUILD_ROOT%{_datadir}/applications \
-	$RPM_BUILD_ROOT%{_datadir}/applications/%{name}.desktop
 
 
 %files
-%doc README.md
 %license LICENSE
 %{_bindir}/socks-tray
-%{_datadir}/applications/*%{name}.desktop
 
 
 %changelog

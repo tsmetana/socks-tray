@@ -18,6 +18,7 @@ src/.deps/
 src/socks-tray
 stamp-h1
 *.list
-socks-tray.desktop
 rpmbuild
 socks-tray*.tar.bz2
+socks-tray.spec
+*~
