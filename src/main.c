@@ -15,7 +15,6 @@
 #define SSH_REMOTE_HOST "localhost"
 #define SSH_REMOTE_USER "proxy"
 #define SSH_REMOTE_PORT "22"
-#define CONFIG_FILENAME "socks-tray.conf"
 #define LOCK_FILE_NAME "socks-tray.lock"
 
 static gboolean quit_on_signal(gpointer user_data)
