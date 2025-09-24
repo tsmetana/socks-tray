@@ -72,11 +72,18 @@ int main(int argc, char **argv)
 
 	lock_file_path = g_strdup_printf("%s/%s", g_get_user_runtime_dir(), LOCK_FILE_NAME);
 	if ((lock_file_fd = g_open(lock_file_path, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)) <= 0) {
-		g_warning("Lock file \"%s\" found: Another instance of socks-tray is already running",
-			lock_file_path);
+		gint retval = 0;
+
+		if (errno == EEXIST) {
+			g_warning("Lock file \"%s\" found: Another instance of socks-tray is already running",
+				lock_file_path);
+		} else {
+			g_warning("Failed to create lockfile");
+			retval = 2;
+		}
 		g_free(lock_file_path);
 
-		return 0;
+		return retval;
 	}
 	g_debug("Lock file: %s", lock_file_path);
 	g_fsync(lock_file_fd);
