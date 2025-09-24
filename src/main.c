@@ -3,11 +3,12 @@
 #endif
 
 #include <gtk/gtk.h>
-#include <gdk/gdkx.h>
+#include <fcntl.h>
+#include <glib/gstdio.h>
+#include <glib-unix.h>
 #include <libnotify/notify.h>
 
 #include "tray_status_icon.h"
-#include "tray_dbus.h"
 
 #define SSH_CLIENT_PATH "ssh"
 #define SSH_LOCAL_PORT "9093"
@@ -15,7 +16,13 @@
 #define SSH_REMOTE_USER "proxy"
 #define SSH_REMOTE_PORT "22"
 #define CONFIG_FILENAME "socks-tray.conf"
+#define LOCK_FILE_NAME "socks-tray.lock"
 
+static gboolean quit_on_signal(gpointer user_data)
+{
+	gtk_main_quit();
+	return FALSE;
+}
 
 int main(int argc, char **argv)
 {
@@ -50,8 +57,9 @@ int main(int argc, char **argv)
 	};
 	GError *err = NULL;
 	GOptionContext *context;
-	guint bus_id;
 	ssh_tunnel_config_t config;
+	gchar *lock_file_path;
+	gint lock_file_fd;
 
 	/* Parse command line options */
 	context = g_option_context_new("- system SOCKS proxy tray icon indicator");
@@ -62,6 +70,21 @@ int main(int argc, char **argv)
 	g_option_context_parse(context, &argc, &argv, &err);
 	g_option_context_free(context);
 
+	lock_file_path = g_strdup_printf("%s/%s", g_get_user_runtime_dir(), LOCK_FILE_NAME);
+	if ((lock_file_fd = g_open(lock_file_path, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)) <= 0) {
+		g_warning("Lock file \"%s\" found: Another instance of socks-tray is already running",
+			lock_file_path);
+		g_free(lock_file_path);
+
+		return 0;
+	}
+	g_debug("Lock file: %s", lock_file_path);
+	g_fsync(lock_file_fd);
+
+	/* This ensures the lockfile gets removed when terminated by "non-violent" signals */
+	g_unix_signal_add(SIGINT, quit_on_signal, NULL);
+	g_unix_signal_add(SIGTERM, quit_on_signal, NULL);
+
 	config.host = ssh_remote_host_opt ? g_strdup(ssh_remote_host_opt) : g_strdup(SSH_REMOTE_HOST);
 	config.port = ssh_remote_port_opt ? g_strdup(ssh_remote_port_opt) : g_strdup(SSH_REMOTE_PORT);
 	config.user = ssh_remote_user_opt ? g_strdup(ssh_remote_user_opt) : g_strdup(SSH_REMOTE_USER);
@@ -69,14 +92,6 @@ int main(int argc, char **argv)
 
 	g_debug("Tray icon options: host: %s, port: %s, user: %s, local_port: %s",
 		config.host, config.port, config.user, config.local_port);
-	if (tray_dbus_server_check_running()) {
-		g_debug("Another instance of the tray-icon is already running");
-		return 0;
-	}
-	if ((bus_id = tray_dbus_server_new()) == 0) {
-		g_critical("Error starting D-Bus server");
-		return 1;
-	}
 	notify_init("SOCKS Proxy");
 	gtk_init(&argc, &argv);
 
@@ -84,8 +99,11 @@ int main(int argc, char **argv)
 	new_tray_icon(&config);
 	/* Start the main loop */
 	gtk_main();
-	tray_dbus_server_destroy(bus_id);
+	/* Cleanup */
 	notify_uninit();
+	g_unlink(lock_file_path);
+	g_free(lock_file_path);
+	g_close(lock_file_fd, NULL);
 
 	return 0;
 }
